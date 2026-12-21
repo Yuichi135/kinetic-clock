@@ -274,9 +274,7 @@ void createSetupGroup()
             snprintf(buf, sizeof(buf), "0x%02X (DIP %u)<br>", addrs[i], addrs[i] - 0x10);
             text += buf;
         }
-        ESPUI.updateLabel(devicesId, text);
-    });
-    
+        ESPUI.updateLabel(devicesId, text); });
 }
 
 void createDisplayGroup()
@@ -303,7 +301,9 @@ void createModeGroup()
 void setup()
 {
     Serial.begin(115200);
+#if ARDUINO_USB_CDC_ON_BOOT
     Serial.setTxTimeoutMs(0);
+#endif
 
     delay(3000);
 
