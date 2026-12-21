@@ -1,4 +1,3 @@
-#include <cstdint>
 #ifndef PROTOCOL_H
 #define PROTOCOL_H
 
@@ -14,6 +13,8 @@ namespace Protocol
         Limits,
         Behaviour,
         Led,
+        Time,
+        Pattern,
     };
 
     enum class TransitionTime : uint8_t
@@ -32,22 +33,16 @@ namespace Protocol
         CCW,
     };
 
+    enum class Pattern : uint8_t
+    {
+        POSITION,
+        ANALOG_CLOCK,
+    };
+
     struct MotorPositions
     {
         int16_t positionA;
         int16_t positionB;
-    };
-
-    struct __attribute__((packed)) PingCommand
-    {
-        static constexpr MessageType ID = MessageType::Ping;
-        uint8_t unused;
-    };
-
-    struct __attribute__((packed)) ModeCommand
-    {
-        static constexpr MessageType ID = MessageType::Mode;
-        TransitionTime transition;
     };
 
     struct __attribute__((packed)) LimitsCommand
@@ -55,7 +50,7 @@ namespace Protocol
         static constexpr MessageType ID = MessageType::Limits;
 
         float acceleration;
-        uint16_t speed;
+        float speed;
         uint16_t timeMs;
     };
 
@@ -90,6 +85,21 @@ namespace Protocol
         uint16_t pulseTime;
     };
 
+    struct __attribute__((packed)) TimeCommand
+    {
+        static constexpr MessageType ID = MessageType::Time;
+
+        uint8_t hour;
+        uint8_t minute;
+        uint8_t second;
+    };
+
+    struct __attribute__((packed)) PatternCommand
+    {
+        static constexpr MessageType ID = MessageType::Pattern;
+
+        Pattern pattern;
+    };
 };
 
 #endif // PROTOCOL_H

@@ -1,6 +1,8 @@
 #ifndef DIGIT_H
 #define DIGIT_H
 
+// Position in degrees
+
 const long digits[10][6][2]{
     // 0
     {

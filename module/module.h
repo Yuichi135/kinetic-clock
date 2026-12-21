@@ -14,6 +14,8 @@ public:
     void init();
     void update();
 
+    void updateMode(BKA30D::Mode mode);
+
 private:
     Dipswitch _dip;
     Led _led;
@@ -23,6 +25,7 @@ private:
 
     Protocol::TransitionTime _transitionMode;
     uint16_t _transitionTime;
+    Protocol::Pattern _pattern;
 
     uint _address;
     bool _connected;
@@ -33,11 +36,15 @@ private:
 
     void setupI2C();
     void onReceive(int bytes);
-    void handleLed(Protocol::LedCommand cmd);
-    void handleTarget(Protocol::TargetCommand cmd);
-    void handleSingleTarget(Protocol::SingleTargetCommand cmd);
-    void handleLimits(Protocol::LimitsCommand cmd);
-    void handleBehaviour(Protocol::BehaviourCommand cmd);
+    template <typename Msg>
+    void receiveAndHandle();
+    void handle(Protocol::LedCommand cmd);
+    void handle(Protocol::TargetCommand cmd);
+    void handle(Protocol::SingleTargetCommand cmd);
+    void handle(Protocol::LimitsCommand cmd);
+    void handle(Protocol::BehaviourCommand cmd);
+    void handle(Protocol::TimeCommand cmd);
+    void handle(Protocol::PatternCommand cmd);
 };
 
 #endif // MODULE_H

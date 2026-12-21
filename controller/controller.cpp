@@ -4,15 +4,21 @@
 #include "i2c.h"
 #include "digit.h"
 
-Controller::Controller() : _i2cLink(Wire), _deviceCount(0), _mode(MANUAL), _lastDisplayTime({0, 0, 0, 0, 0, 0, 0, 0, 0})
+#ifndef I2C_SDA
+#define I2C_SDA SDA
+#endif
+#ifndef I2C_SCL
+#define I2C_SCL SCL
+#endif
+
+Controller::Controller() : _i2cLink(Wire), _deviceCount(0), _mode(MANUAL), _lastDisplayTime({})
 {
-    Serial.println("Controller created");
 }
 
 void Controller::init()
 {
     Serial.println("Initializing controller...");
-    Wire.begin(_sdaPin, _sclPin);
+    Wire.begin(I2C_SDA, I2C_SCL);
     scanI2C();
 }
 
@@ -44,21 +50,12 @@ void Controller::update()
         showDigit(hour, 0);
         showDigit(minute, 1);
         break;
-    case ANALOG_CLOCK: // NO SWAPPING !!!
-
-        if (now.tm_hour == _lastDisplayTime.tm_hour && now.tm_min == _lastDisplayTime.tm_min && now.tm_sec == _lastDisplayTime.tm_sec)
-            return;
-        int hourPos = (hour % 12) * 30 + (minute / 2);
-        int minutePos = minute * 6 + (second / 10);
-
-        Protocol::MotorPositions motorPos{minutePos, hourPos};
-        sendToAll(Protocol::TargetCommand{motorPos, motorPos, motorPos, motorPos});
     }
 
     _lastDisplayTime = now;
 }
 
-void Controller::scanI2C()
+uint8_t Controller::scanI2C()
 {
     Serial.println("Scanning...");
     _deviceCount = 0;
@@ -85,23 +82,9 @@ void Controller::scanI2C()
             Serial.printf("Error %u at 0x%02X\n", err, addr);
     }
     Serial.printf("Found %d devices\n", _deviceCount);
-}
 
-template <typename T>
-void Controller::sendToAll(const T &msg)
-{
-    for (uint8_t i = 0; i < _deviceCount; i++)
-    {
-        if (!_i2cLink.send(_addresses[i], msg))
-            Serial.printf("Failed to send message to device 0x%02X\n", _addresses[i]);
-    }
+    return _deviceCount;
 }
-
-template void Controller::sendToAll<Protocol::LimitsCommand>(const Protocol::LimitsCommand &);
-template void Controller::sendToAll<Protocol::BehaviourCommand>(const Protocol::BehaviourCommand &);
-template void Controller::sendToAll<Protocol::LedCommand>(const Protocol::LedCommand &);
-template void Controller::sendToAll<Protocol::SingleTargetCommand>(const Protocol::SingleTargetCommand &);
-template void Controller::sendToAll<Protocol::TargetCommand>(const Protocol::TargetCommand &);
 
 // position 0 = left half, position 1 = right half
 void Controller::showDigit(uint8_t digit, uint8_t position)
@@ -116,18 +99,23 @@ void Controller::showDigit(uint8_t digit, uint8_t position)
     for (uint8_t i = 0; i < 6; i++)
     {
         uint8_t moduleAddress = (position == 0) ? _addresses[i / 2] : _addresses[i / 2 + 3];
+        if (moduleAddress == 0)
+        {
+            Serial.println("Missing modules, can't send message");
+            continue;
+        }
 
         Protocol::SingleTargetCommand cmd;
         cmd.motorIndex = i % 2;
-        cmd.target.positionA = digits[firstDigit][i][0];
-        cmd.target.positionB = digits[firstDigit][i][1];
+        cmd.target.positionA = digits[firstDigit][i][0] * microsteps;
+        cmd.target.positionB = digits[firstDigit][i][1] * microsteps;
 
         Serial.printf("Sending digit %d to motor %d on address 0x%02X: A=%d, B=%d\n", firstDigit, i, moduleAddress, cmd.target.positionA, cmd.target.positionB);
         _i2cLink.send(moduleAddress, cmd);
 
         cmd.motorIndex = i % 2 + 2;
-        cmd.target.positionA = digits[lastDigit][i][0];
-        cmd.target.positionB = digits[lastDigit][i][1];
+        cmd.target.positionA = digits[lastDigit][i][0] * microsteps;
+        cmd.target.positionB = digits[lastDigit][i][1] * microsteps;
 
         Serial.printf("Sending digit %d to motor %d on address 0x%02X: A=%d, B=%d\n", lastDigit, i, moduleAddress, cmd.target.positionA, cmd.target.positionB);
         _i2cLink.send(moduleAddress, cmd);
@@ -138,15 +126,26 @@ void Controller::setMode(DisplayMode mode)
 {
     _mode = mode;
 
+    tm now;
+    if (!getLocalTime(&now, 100))
+    {
+        Serial.println("Failed to obtain time");
+        return;
+    }
+
     switch (mode)
     {
+    case DisplayMode::ANALOG_CLOCK:
+        sendToAll(Protocol::TimeCommand{static_cast<uint8_t>(now.tm_hour), static_cast<uint8_t>(now.tm_min), static_cast<uint8_t>(now.tm_sec)});
+        sendToAll(Protocol::PatternCommand{Pattern::ANALOG_CLOCK});
+        break;
     case DisplayMode::DIGITAL_CLOCK:
         // Force fresh display update
-        _lastDisplayTime = {0, 0, 0, 0, 0, 0, 0, 0, 0};
-    case DisplayMode::ANALOG_CLOCK:
-        sendToAll(Protocol::BehaviourCommand{TransitionTime::ASAP, TransitionDirection::CLOSEST, false});
+        _lastDisplayTime = {};
+        sendToAll(Protocol::PatternCommand{Pattern::POSITION});
         break;
     default:
+        sendToAll(Protocol::PatternCommand{Pattern::POSITION});
         break;
     }
 }

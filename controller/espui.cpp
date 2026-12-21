@@ -1,11 +1,16 @@
 #include <Arduino.h>
 #include <WiFi.h>
+#include <ESPmDNS.h>
 #include <time.h>
 #include <ESPUI.h>
 #include "secrets.h"
 #include "controller.h"
 
 const char *TZ_NL = "CET-1CEST,M3.5.0,M10.5.0/3"; // Default, timezone NL
+static bool wasConnected = false;
+static unsigned long lastAttempt = 0;
+static unsigned long retryDelay = 10000;
+const unsigned long maxDelay = 300000;
 
 Controller controller;
 
@@ -29,6 +34,8 @@ uint16_t modeId;
 uint16_t directionId;
 uint16_t shuffleHandsId;
 
+uint16_t devicesId;
+
 uint16_t ledId;
 uint16_t pulseId;
 
@@ -36,14 +43,14 @@ uint16_t displayId;
 
 void unitUpdate(int unit)
 {
-    int16_t posA = ESPUI.getControl(motorControls[unit].idPos[0])->value.toInt();
-    int16_t posB = ESPUI.getControl(motorControls[unit].idPos[1])->value.toInt();
+    int16_t posA = ESPUI.getControl(motorControls[unit].idPos[0])->value.toInt() * Controller::microsteps;
+    int16_t posB = ESPUI.getControl(motorControls[unit].idPos[1])->value.toInt() * Controller::microsteps;
     Serial.printf("Unit %d: %d, %d\n", unit + 1, posA, posB);
 
     Protocol::SingleTargetCommand cmd;
     cmd.motorIndex = unit % 4;
     cmd.target = Protocol::MotorPositions{posA, posB};
-    controller.sendToAll(cmd);
+    controller.send(cmd, unit / 6);
 }
 
 void generalCallback(Control *sender, int type) {}
@@ -79,32 +86,38 @@ void btnControlCallback(Control *sender, int event)
         ESPUI.updateNumber(motorControls[unit].idPos[1], posB);
     }
 
-    for (int unit = 0; unit < MAX_MOTORS; unit++)
-    {
-        unitUpdate(unit);
-    }
+    MotorPositions mpos{posA, posB};
+
+    Protocol::TargetCommand cmd;
+    for (int i = 0; i < 4; i++)
+        cmd.positions[i] = mpos;
+
+    controller.sendToAll(cmd);
 }
 
 void btnLimitsCallback(Control *sender, int event)
 {
-    uint16_t speed = ESPUI.getControl(speedId)->value.toInt();
-    uint16_t acceleration = ESPUI.getControl(accelerationId)->value.toInt();
-    uint16_t timeMs = ESPUI.getControl(timedId)->value.toInt();
+    if (event != B_UP)
+        return;
+
+    float speed = ESPUI.getControl(speedId)->value.toFloat();
+    float acceleration = ESPUI.getControl(accelerationId)->value.toFloat();
+    uint16_t timeMs = static_cast<uint16_t>(constrain(ESPUI.getControl(timedId)->value.toInt(), 0L, 65535L));
     uint8_t mode = ESPUI.getControl(modeId)->value.toInt();
     uint8_t direction = ESPUI.getControl(directionId)->value.toInt();
     uint8_t shuffleHands = ESPUI.getControl(shuffleHandsId)->value.toInt();
 
     Serial.printf("Updating limits: speed=%d, acceleration=%d, timeMs=%d, mode=%d\n", speed, acceleration, timeMs, mode);
 
-    for (int unit = 0; unit < MAX_UNITS; unit++)
-    {
-        controller.sendToAll(Protocol::LimitsCommand{(float)acceleration, speed, timeMs});
-        controller.sendToAll(Protocol::BehaviourCommand{static_cast<TransitionTime>(mode), static_cast<TransitionDirection>(direction), shuffleHands});
-    }
+    controller.sendToAll(Protocol::LimitsCommand{acceleration, speed, timeMs});
+    controller.sendToAll(Protocol::BehaviourCommand{static_cast<TransitionTime>(mode), static_cast<TransitionDirection>(direction), shuffleHands});
 }
 
 void btnLedCallback(Control *sender, int event)
 {
+    if (event != B_UP)
+        return;
+
     uint16_t led = ESPUI.getControl(ledId)->value.toInt();
     uint16_t pulse = ESPUI.getControl(pulseId)->value.toInt();
 
@@ -238,12 +251,32 @@ void createSetupGroup()
 {
     uint16_t panel = ESPUI.addControl(ControlType::Label, "Setup", "", ControlColor::Wetasphalt, Control::noParent);
 
+    devicesId = ESPUI.addControl(ControlType::Label, "...", "Not scanned yet", ControlColor::None, panel);
+
     ESPUI.addControl(ControlType::Button, "", "Scan I2C", ControlColor::None, panel, [](Control *sender, int event)
                      {
         if (event != B_UP)
             return;
 
-        controller.scanI2C(); });
+        uint8_t n = controller.scanI2C();
+        const uint8_t* addrs = controller.addresses();
+
+        if (n == 0) {
+            ESPUI.updateLabel(devicesId, "No devices found");
+            return;
+        }
+
+        String text;
+        text.reserve(n * 24);
+        text += String(n) + " device(s):<br>";
+        for (uint8_t i = 0; i < n; i++) {
+            char buf[24];
+            snprintf(buf, sizeof(buf), "0x%02X (DIP %u)<br>", addrs[i], addrs[i] - 0x10);
+            text += buf;
+        }
+        ESPUI.updateLabel(devicesId, text);
+    });
+    
 }
 
 void createDisplayGroup()
@@ -270,9 +303,15 @@ void createModeGroup()
 void setup()
 {
     Serial.begin(115200);
+    Serial.setTxTimeoutMs(0);
+
+    delay(3000);
+
     controller.init();
 
     WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+    WiFi.setTxPower(WIFI_POWER_8_5dBm);
+    WiFi.setSleep(false);
 
     uint8_t timeout = 10;
     do
@@ -311,5 +350,38 @@ void setup()
 
 void loop()
 {
+
+    if (WiFi.status() == WL_CONNECTED)
+    {
+        if (!wasConnected)
+        {
+            Serial.print("Connected, IP: ");
+            Serial.println(WiFi.localIP());
+
+            MDNS.end();
+            if (MDNS.begin("clockclock"))
+            {
+                MDNS.addService("http", "tcp", 80);
+                Serial.println("mDNS: http://clockclock.local");
+            }
+            wasConnected = true;
+        }
+        retryDelay = 10000;
+    }
+    else
+    {
+        wasConnected = false;
+        if (millis() - lastAttempt > retryDelay)
+        {
+            lastAttempt = millis();
+            Serial.printf("Reconnecting (next try in %lu s)\n", retryDelay / 1000);
+            WiFi.disconnect();
+            WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+            WiFi.setTxPower(WIFI_POWER_8_5dBm);
+            WiFi.setSleep(false);
+            retryDelay = min(retryDelay * 2, maxDelay);
+        }
+    }
+
     controller.update();
 }

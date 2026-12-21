@@ -1,5 +1,7 @@
+#include <ArduinoLog.h>
 #include "module.h"
 #include "i2c.h"
+#include "syncedClock.h"
 
 using namespace Protocol;
 
@@ -22,6 +24,7 @@ Module::Module()
     _led.begin();
 
     _led.pulse(250);
+    Log.infoln("Constructed module object");
 }
 
 void Module::init()
@@ -54,6 +57,8 @@ void Module::setupI2C()
     Wire1.setSCL(Pins::I2C_SCL_PIN);
     Wire1.begin(_address);
     Wire1.onReceive(onReceiveStatic);
+
+    Log.infoln("Setup I2C");
 }
 
 void Module::onReceiveStatic(int bytes)
@@ -78,45 +83,43 @@ void Module::onReceive(int bytes)
     switch (_link.receiveType())
     {
     case MessageType::Led:
-    {
-        LedCommand msg;
-        if (!_link.receive(msg))
-            break;
-
-        handleLed(msg);
+        receiveAndHandle<LedCommand>();
         break;
-    }
     case MessageType::Targets:
-    {
-        TargetCommand msg;
-        if (!_link.receive(msg))
-            break;
-
-        handleTarget(msg);
+        receiveAndHandle<TargetCommand>();
         break;
-    }
     case MessageType::SingleTarget:
-    {
-        SingleTargetCommand msg;
-        if (!_link.receive(msg))
-            break;
-
-        handleSingleTarget(msg);
+        receiveAndHandle<SingleTargetCommand>();
         break;
-    };
     case MessageType::Limits:
-    {
-        LimitsCommand msg;
-        if (!_link.receive(msg))
-            break;
-        handleLimits(msg);
+        receiveAndHandle<LimitsCommand>();
         break;
-    }
+    case MessageType::Behaviour:
+        receiveAndHandle<BehaviourCommand>();
+        break;
+    case MessageType::Time:
+        receiveAndHandle<TimeCommand>();
+        break;
+    case MessageType::Pattern:
+        receiveAndHandle<PatternCommand>();
+        break;
+    default:
+        Log.warningln("Received unknown command");
+        break;
     }
 }
 
-void Module::handleLed(LedCommand cmd)
+template <typename Msg>
+void Module::receiveAndHandle()
 {
+    Msg msg;
+    if (_link.receive(msg))
+        handle(msg);
+}
+
+void Module::handle(LedCommand cmd)
+{
+    Log.traceln(F("Received LED command: %T, %d"), cmd.on, cmd.pulseTime);
     if (!cmd.on)
     {
         _led.off();
@@ -129,8 +132,10 @@ void Module::handleLed(LedCommand cmd)
         _led.on();
 }
 
-void Module::handleTarget(TargetCommand cmd)
+void Module::handle(TargetCommand cmd)
 {
+    Log.traceln(F("Received Target command: A1: %d, B1: %d, A2: %d, B2: %d, A3: %d, B3: %d, A4: %d, B4: %d"), cmd.positions[0].positionA, cmd.positions[0].positionB, cmd.positions[1].positionA, cmd.positions[1].positionB, cmd.positions[2].positionA, cmd.positions[2].positionB, cmd.positions[3].positionA, cmd.positions[3].positionB);
+
     if (_transitionMode == Protocol::TransitionTime::TIMED)
     {
         for (int i = 0; i < MOTOR_COUNT; i++)
@@ -147,19 +152,20 @@ void Module::handleTarget(TargetCommand cmd)
     }
 }
 
-void Module::handleSingleTarget(SingleTargetCommand cmd)
+void Module::handle(SingleTargetCommand cmd)
 {
-    // Serial.printf("Single target command: motorIndex=%d, positionA=%d, positionB=%d\n",
-    //               cmd.motorIndex, cmd.target.positionA, cmd.target.positionB);
+    Log.traceln(F("Received SingleTarget command: Motor %d - A: %d, B: %d"), cmd.motorIndex, cmd.target.positionA, cmd.target.positionB);
 
     if (_transitionMode == Protocol::TransitionTime::TIMED)
-        _motors[cmd.motorIndex].moveTimed(cmd.target.positionA, cmd.target.positionB, _transitionTime);
+        _motors[cmd.motorIndex]
+            .moveTimed(cmd.target.positionA, cmd.target.positionB, _transitionTime);
     else
         _motors[cmd.motorIndex].moveTo(cmd.target.positionA, cmd.target.positionB);
 }
 
-void Module::handleLimits(LimitsCommand cmd)
+void Module::handle(LimitsCommand cmd)
 {
+    Log.traceln(F("Received Limits command: acceleration: %F, speed: %F, transition time: %u"), cmd.acceleration, cmd.speed, cmd.timeMs);
     _transitionTime = cmd.timeMs;
 
     for (BKA30D &motor : _motors)
@@ -168,12 +174,41 @@ void Module::handleLimits(LimitsCommand cmd)
     }
 }
 
-void Module::handleBehaviour(BehaviourCommand cmd)
+void Module::handle(BehaviourCommand cmd)
 {
+    Log.traceln(F("Received Behaviour command: mode: %d, direction: %d, shuffle: %T"), static_cast<int>(cmd.transition), static_cast<int>(cmd.transitionDirection), cmd.shuffleHands);
     _transitionMode = cmd.transition;
 
     for (BKA30D &motor : _motors)
     {
         motor.setDirection(cmd.transitionDirection, cmd.shuffleHands);
+        motor.setRamp(cmd.transition != TransitionTime::FIXED);
+    }
+}
+
+void Module::handle(TimeCommand cmd)
+{
+    Log.traceln(F("Received Time command: H: %d, M: %d, S: %d"), cmd.hour, cmd.minute, cmd.second);
+
+    SyncedClock::set(cmd.hour, cmd.minute, cmd.second);
+}
+
+void Module::handle(PatternCommand cmd)
+{
+    Log.traceln(F("Received Pattern command: %d"), static_cast<int>(cmd.pattern));
+
+    _pattern = cmd.pattern;
+
+    if (cmd.pattern == Pattern::ANALOG_CLOCK)
+        updateMode(BKA30D::ANALOG_TO_POSITION);
+    else
+        updateMode(BKA30D::TARGET);
+}
+
+void Module::updateMode(BKA30D::Mode mode)
+{
+    for (BKA30D &motor : _motors)
+    {
+        motor.setMode(mode);
     }
 }
